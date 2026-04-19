@@ -1,0 +1,467 @@
+import { useState, useEffect, useRef } from "react";
+
+// ─── Voice Speaker ────────────────────────────────────────────────────────────
+function speak(text) {
+  try {
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance();
+    u.text = text;
+    u.rate = 0.88;
+    u.pitch = 1.05;
+    u.volume = 1;
+    const voices = window.speechSynthesis.getVoices();
+    const hindi = voices.find(v => v.lang === "hi-IN");
+    const eng = voices.find(v => v.lang.startsWith("en"));
+    u.voice = hindi || eng || voices[0] || null;
+    u.lang = hindi ? "hi-IN" : "en-IN";
+    window.speechSynthesis.speak(u);
+  } catch (e) {}
+}
+
+// ─── Beep ─────────────────────────────────────────────────────────────────────
+function playBeep() {
+  try {
+    const ctx = new AudioContext();
+    [[880,0,0.3],[1100,0.35,0.3],[880,0.7,0.5]].forEach(([freq,start,dur]) => {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.connect(g); g.connect(ctx.destination);
+      osc.frequency.value = freq;
+      g.gain.setValueAtTime(0.35, ctx.currentTime + start);
+      g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + start + dur);
+      osc.start(ctx.currentTime + start);
+      osc.stop(ctx.currentTime + start + dur);
+    });
+  } catch (e) {}
+}
+
+// ─── Time Parser ──────────────────────────────────────────────────────────────
+function parseText(raw) {
+  const text = raw.trim();
+  const lower = text.toLowerCase();
+  let h = null, m = 0;
+
+  const isPM = /\b(sham|shaam|dopahar|raat|evening|afternoon|night)\b/.test(lower);
+  const isAM = /\b(subah|morning)\b/.test(lower);
+
+  // HH:MM with optional am/pm/baje
+  const p1 = text.match(/\b(\d{1,2}):(\d{2})\s*(am|pm|baje|bajey)?\b/i);
+  if (p1) {
+    h = parseInt(p1[1]); m = parseInt(p1[2]);
+    const suf = (p1[3] || "").toLowerCase();
+    if (suf === "pm" && h < 12) h += 12;
+    else if (suf === "am" && h === 12) h = 0;
+    else if (!suf && isPM && h < 12) h += 12;
+    else if (!suf && isAM && h >= 12) h -= 12;
+  }
+  // H am/pm
+  if (h === null) {
+    const p2 = text.match(/\b(\d{1,2})\s*(am|pm)\b/i);
+    if (p2) {
+      h = parseInt(p2[1]); m = 0;
+      if (p2[2].toLowerCase() === "pm" && h < 12) h += 12;
+      if (p2[2].toLowerCase() === "am" && h === 12) h = 0;
+    }
+  }
+  // H baje
+  if (h === null) {
+    const p3 = text.match(/\b(\d{1,2})\s*(?:baje|bajey|बजे)\b/i);
+    if (p3) {
+      h = parseInt(p3[1]); m = 0;
+      if (isPM && h < 12) h += 12;
+      if (isAM && h >= 12) h -= 12;
+    }
+  }
+
+  if (h === null) return null;
+  h = Math.max(0, Math.min(23, h));
+  m = Math.max(0, Math.min(59, m));
+
+  const timeStr = `${String(h).padStart(2,"0")}:${String(m).padStart(2,"0")}`;
+  let label = text
+    .replace(/\b(\d{1,2}):(\d{2})\s*(am|pm|baje|bajey)?\b/gi, "")
+    .replace(/\b(\d{1,2})\s*(am|pm|baje|bajey|बजे)\b/gi, "")
+    .replace(/\b(subah|sham|shaam|dopahar|raat|evening|morning|afternoon|night|mujhe|yaad|dilana|dilao|remind|ko|me|par|pe|at|on)\b/gi, " ")
+    .replace(/\s+/g, " ").trim();
+  if (!label) label = raw.trim();
+  return { timeStr, label };
+}
+
+function fmt12(timeStr) {
+  if (!timeStr) return "";
+  const [h, m] = timeStr.split(":").map(Number);
+  return `${h % 12 || 12}:${String(m).padStart(2,"0")} ${h >= 12 ? "PM" : "AM"}`;
+}
+
+function nextOccurrence(timeStr) {
+  const [h, m] = timeStr.split(":").map(Number);
+  const t = new Date(); t.setHours(h, m, 0, 0);
+  if (t <= new Date()) t.setDate(t.getDate() + 1);
+  return t;
+}
+
+function countdown(ms) {
+  if (ms <= 0) return "Abhi! 🔔";
+  const s = Math.floor(ms / 1000);
+  const h = Math.floor(s / 3600), min = Math.floor((s % 3600) / 60), sec = s % 60;
+  if (h > 0) return `${h}h ${min}m baad`;
+  if (min > 0) return `${min}m ${sec}s baad`;
+  return `${sec}s baad`;
+}
+
+// ─── Alert Popup ──────────────────────────────────────────────────────────────
+function Alert({ rem, onDismiss, onSnooze }) {
+  const [isSpeaking, setIsSpeaking] = useState(false);
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setIsSpeaking(true);
+      speak(`Yaad dilaana tha: ${rem.label}`);
+      setTimeout(() => setIsSpeaking(false), 4500);
+    }, 500);
+    const auto = setTimeout(onDismiss, 60000);
+    return () => { clearTimeout(t); clearTimeout(auto); window.speechSynthesis.cancel(); };
+  }, []);
+
+  const speakAgain = () => {
+    setIsSpeaking(true);
+    speak(`Yaad dilaana tha: ${rem.label}`);
+    setTimeout(() => setIsSpeaking(false), 4500);
+  };
+
+  return (
+    <div style={{
+      position:"fixed",inset:0,background:"rgba(0,0,0,0.88)",
+      display:"flex",alignItems:"center",justifyContent:"center",zIndex:9999
+    }}>
+      <div style={{
+        background:"linear-gradient(160deg,#0f0a1e,#1a0f08)",
+        border:"2px solid #f97316",borderRadius:28,
+        padding:"38px 32px",maxWidth:400,width:"92%",textAlign:"center",
+        boxShadow:"0 0 100px #f9731644,0 30px 80px rgba(0,0,0,0.9)",
+        animation:"popIn 0.45s cubic-bezier(0.34,1.56,0.64,1)"
+      }}>
+        <div style={{fontSize:60,display:"inline-block",animation:"ring 0.55s ease infinite alternate"}}>🔔</div>
+        <div style={{color:"#fdba74",fontSize:11,letterSpacing:3,textTransform:"uppercase",margin:"10px 0 8px"}}>
+          ⚡ Reminder Alert!
+        </div>
+        <div style={{color:"#fff7ed",fontSize:22,fontWeight:700,lineHeight:1.4,marginBottom:8}}>
+          {rem.label}
+        </div>
+        <div style={{color:"#f97316",fontSize:15,marginBottom:16}}>⏰ {fmt12(rem.timeStr)}</div>
+
+        <button onClick={speakAgain} disabled={isSpeaking} style={{
+          background:isSpeaking?"#7c3aed33":"#1e1230",
+          border:`1px solid ${isSpeaking?"#a78bfa88":"#44225588"}`,
+          borderRadius:10,padding:"8px 22px",
+          color:isSpeaking?"#c4b5fd":"#7c3aed",
+          fontSize:13,cursor:"pointer",marginBottom:20,
+          transition:"all 0.2s",fontFamily:"inherit"
+        }}>
+          {isSpeaking ? "🔊 Bol raha hoon..." : "🔊 Dobara Sunein"}
+        </button>
+
+        <div style={{display:"flex",gap:10,justifyContent:"center"}}>
+          <button onClick={onSnooze} style={{
+            background:"#1c1917",border:"1px solid #44403c",borderRadius:14,
+            padding:"12px 20px",color:"#a8a29e",fontWeight:700,fontSize:14,
+            cursor:"pointer",fontFamily:"inherit",transition:"all 0.2s"
+          }}
+            onMouseOver={e=>e.currentTarget.style.background="#292524"}
+            onMouseOut={e=>e.currentTarget.style.background="#1c1917"}
+          >😴 5 Min Snooze</button>
+          <button onClick={onDismiss} style={{
+            background:"linear-gradient(135deg,#f97316,#ea580c)",border:"none",
+            borderRadius:14,padding:"12px 20px",color:"white",
+            fontWeight:700,fontSize:14,cursor:"pointer",
+            boxShadow:"0 4px 24px #f9731655",fontFamily:"inherit",transition:"all 0.2s"
+          }}
+            onMouseOver={e=>e.currentTarget.style.filter="brightness(1.12)"}
+            onMouseOut={e=>e.currentTarget.style.filter="brightness(1)"}
+          >✓ Dekh Liya</button>
+        </div>
+      </div>
+      <style>{`
+        @keyframes popIn{from{opacity:0;transform:scale(0.6)}to{opacity:1;transform:scale(1)}}
+        @keyframes ring{from{transform:rotate(-20deg) scale(1)}to{transform:rotate(20deg) scale(1.12)}}
+      `}</style>
+    </div>
+  );
+}
+
+// ─── Main ─────────────────────────────────────────────────────────────────────
+export default function App() {
+  const [text, setText] = useState("");
+  const [timeVal, setTimeVal] = useState("");
+  const [preview, setPreview] = useState(null);
+  const [reminders, setReminders] = useState([]);
+  const [alert, setAlert] = useState(null);
+  const [now, setNow] = useState(new Date());
+  const [toast, setToast] = useState("");
+  const timers = useRef({});
+
+  useEffect(() => {
+    const t = setInterval(() => setNow(new Date()), 1000);
+    return () => clearInterval(t);
+  }, []);
+
+  // Auto-parse text → fill time picker
+  useEffect(() => {
+    if (!text.trim()) { setPreview(null); return; }
+    const p = parseText(text);
+    setPreview(p);
+    if (p && !timeVal) setTimeVal(p.timeStr);
+  }, [text]);
+
+  const toast_ = (msg) => { setToast(msg); setTimeout(() => setToast(""), 4000); };
+
+  const schedule = (rem) => {
+    const delay = rem.fireAt - Date.now();
+    if (delay <= 0) return;
+    timers.current[rem.id] = setTimeout(() => {
+      playBeep();
+      setAlert(rem);
+      setReminders(prev => prev.map(r => r.id === rem.id ? {...r, fired:true} : r));
+    }, delay);
+  };
+
+  const add = () => {
+    const finalTime = timeVal || preview?.timeStr;
+    if (!finalTime) { toast_("⚠️ Pehle time choose karein — time picker use karein!"); return; }
+    const label = preview?.label || text.trim() || `Reminder`;
+    const fireAt = nextOccurrence(finalTime).getTime();
+    const isTmrw = nextOccurrence(finalTime).getDate() !== new Date().getDate();
+    const rem = { id: Date.now(), label, timeStr: finalTime, fireAt, fired: false };
+    setReminders(prev => [...prev, rem]);
+    schedule(rem);
+    toast_(`✅ Set! "${label}" — ${isTmrw?"Kal":"Aaj"} ${fmt12(finalTime)} pe 🔔 + 🔊 Voice alert`);
+    setText(""); setTimeVal(""); setPreview(null);
+  };
+
+  const del = (id) => {
+    clearTimeout(timers.current[id]);
+    delete timers.current[id];
+    setReminders(prev => prev.filter(r => r.id !== id));
+  };
+
+  const snooze = () => {
+    if (!alert) return;
+    const snoozeRem = {...alert, id:Date.now(), fireAt:Date.now()+300000, fired:false, label:alert.label+" (Snooze)"};
+    setReminders(prev => [...prev, snoozeRem]);
+    schedule(snoozeRem);
+    setAlert(null);
+    toast_("😴 5 minute baad dobara yaad dilaaunga!");
+  };
+
+  const pending = reminders.filter(r => !r.fired);
+  const done    = reminders.filter(r => r.fired);
+
+  return (
+    <div style={{
+      minHeight:"100vh",
+      background:"linear-gradient(160deg,#050508 0%,#0f0820 45%,#100508 100%)",
+      fontFamily:"'Segoe UI','Noto Sans Devanagari',system-ui,sans-serif",
+      color:"#f0e6ff", padding:"20px 16px 48px",
+      display:"flex",flexDirection:"column",alignItems:"center"
+    }}>
+      <style>{`
+        *{box-sizing:border-box}
+        input[type=time]{color-scheme:dark}
+        input[type=time]::-webkit-calendar-picker-indicator{filter:invert(0.6) sepia(1) saturate(4) hue-rotate(330deg);cursor:pointer;scale:1.3}
+        @keyframes slideUp{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:translateY(0)}}
+        @keyframes toastIn{from{opacity:0;transform:translateX(-50%) translateY(16px)}to{opacity:1;transform:translateX(-50%) translateY(0)}}
+        .pill:hover{background:#2c1a0888!important;border-color:#b4530966!important}
+        .rem:hover{box-shadow:0 6px 28px #f9731622!important}
+      `}</style>
+
+      {alert && <Alert rem={alert} onDismiss={() => setAlert(null)} onSnooze={snooze} />}
+
+      {toast && (
+        <div style={{
+          position:"fixed",bottom:22,left:"50%",
+          transform:"translateX(-50%)",
+          background:"linear-gradient(135deg,#1c1208,#231508)",
+          border:"1px solid #f9731666",borderRadius:14,
+          padding:"12px 20px",color:"#fed7aa",fontSize:13,
+          zIndex:500,whiteSpace:"nowrap",maxWidth:"92vw",
+          boxShadow:"0 8px 32px rgba(0,0,0,0.7)",
+          animation:"toastIn 0.3s ease",
+        }}>{toast}</div>
+      )}
+
+      {/* Header */}
+      <div style={{textAlign:"center",marginBottom:26}}>
+        <div style={{fontSize:50}}>⏰</div>
+        <h1 style={{margin:"6px 0 2px",fontSize:25,fontWeight:700,color:"#fed7aa"}}>Smart Reminder</h1>
+        <p style={{margin:0,color:"#78350f",fontSize:12}}>Hindi · English · 🔊 Voice Alert · ⏰ Exact Time</p>
+        <div style={{
+          marginTop:12,display:"inline-block",
+          background:"#1a0a0288",border:"1px solid #92400e55",
+          borderRadius:12,padding:"8px 20px",
+          color:"#f97316",fontSize:20,letterSpacing:4,fontFamily:"monospace"
+        }}>
+          {now.toLocaleTimeString("en-IN",{hour:"2-digit",minute:"2-digit",second:"2-digit",hour12:true})}
+        </div>
+      </div>
+
+      {/* Card */}
+      <div style={{
+        width:"100%",maxWidth:500,
+        background:"linear-gradient(145deg,#1a0d06,#100804)",
+        border:"1px solid #92400e44",borderRadius:22,
+        padding:"22px 20px",marginBottom:18,
+        boxShadow:"0 10px 50px rgba(0,0,0,0.6)"
+      }}>
+
+        {/* Step 1 */}
+        <div style={{color:"#fed7aa",fontSize:13,fontWeight:600,marginBottom:7}}>
+          📝 Step 1 — Kya yaad dilaana hai?
+        </div>
+        <input
+          type="text" value={text}
+          onChange={e => setText(e.target.value)}
+          onKeyDown={e => e.key==="Enter" && add()}
+          placeholder='"Doctor appointment" ya "Sham 5:30 baje chai peeni hai"'
+          style={{
+            width:"100%",background:"#0d060288",
+            border:"1px solid #78350f55",borderRadius:12,
+            color:"#fde68a",padding:"12px 14px",fontSize:15,
+            fontFamily:"inherit",outline:"none",marginBottom:6
+          }}
+        />
+
+        {/* Parse preview */}
+        {preview && (
+          <div style={{
+            background:"#05200f88",border:"1px solid #16a34a44",
+            borderRadius:8,padding:"6px 12px",fontSize:12,
+            color:"#86efac",marginBottom:10,
+            display:"flex",gap:12,flexWrap:"wrap"
+          }}>
+            <span>✅ Time: <b>{fmt12(preview.timeStr)}</b></span>
+            <span style={{color:"#4ade80"}}>Label: <i>"{preview.label}"</i></span>
+          </div>
+        )}
+
+        {/* Step 2 */}
+        <div style={{color:"#fed7aa",fontSize:13,fontWeight:600,margin:"14px 0 7px"}}>
+          ⏰ Step 2 — Exact time set karein (Minute bhi bilkul sahi!)
+        </div>
+        <input
+          type="time" value={timeVal}
+          onChange={e => setTimeVal(e.target.value)}
+          style={{
+            width:"100%",background:"#0d060288",
+            border:"2px solid #f9731666",borderRadius:12,
+            color:"#f97316",padding:"13px 16px",
+            fontSize:20,fontFamily:"monospace",
+            letterSpacing:3,cursor:"pointer",outline:"none"
+          }}
+        />
+        <div style={{color:"#78350f",fontSize:11,marginTop:4,marginBottom:2}}>
+          ☝️ Yeh native time picker hai — har minute accurate hoga
+        </div>
+
+        {/* Button */}
+        <button onClick={add} style={{
+          width:"100%",marginTop:16,
+          background:timeVal
+            ?"linear-gradient(135deg,#f97316,#b91c1c)"
+            :"#2a150888",
+          border:"none",borderRadius:14,
+          color:timeVal?"white":"#78350f",
+          padding:"14px",fontWeight:700,fontSize:16,
+          cursor:timeVal?"pointer":"not-allowed",
+          boxShadow:timeVal?"0 4px 28px #f9731644":"none",
+          transition:"all 0.25s",fontFamily:"inherit"
+        }}>
+          🔔 Reminder + 🔊 Voice Alert Set Karein
+        </button>
+      </div>
+
+      {/* Example pills */}
+      <div style={{width:"100%",maxWidth:500,marginBottom:18}}>
+        <div style={{color:"#78350f",fontSize:11,letterSpacing:1,marginBottom:8}}>
+          💡 EXAMPLES — Click karein:
+        </div>
+        <div style={{display:"flex",flexWrap:"wrap",gap:7}}>
+          {["Sham 5:30 baje chai","Raat 9:15 baje medicine","Subah 7 baje exercise","Doctor at 3:30 pm","Meeting at 10:00 am"].map(ex=>(
+            <button key={ex} className="pill" onClick={()=>setText(ex)} style={{
+              background:"#1a0d0688",border:"1px solid #78350f44",
+              borderRadius:20,padding:"6px 14px",color:"#d97706",
+              fontSize:12,cursor:"pointer",transition:"all 0.2s",fontFamily:"inherit"
+            }}>{ex}</button>
+          ))}
+        </div>
+      </div>
+
+      {/* Pending */}
+      {pending.length > 0 && (
+        <div style={{width:"100%",maxWidth:500,marginBottom:18}}>
+          <div style={{color:"#92400e",fontSize:11,letterSpacing:2,textTransform:"uppercase",marginBottom:10}}>
+            ⏳ Active ({pending.length})
+          </div>
+          {pending.map(rem=>(
+            <div key={rem.id} className="rem" style={{
+              background:"linear-gradient(135deg,#1a0d06,#100804)",
+              border:"1px solid #b4530977",borderRadius:16,
+              padding:"14px 16px",marginBottom:9,
+              display:"flex",alignItems:"center",gap:12,
+              boxShadow:"0 4px 16px rgba(0,0,0,0.5)",
+              transition:"box-shadow 0.2s",animation:"slideUp 0.3s ease"
+            }}>
+              <div style={{fontSize:28,flexShrink:0}}>🔔</div>
+              <div style={{flex:1,minWidth:0}}>
+                <div style={{color:"#fde68a",fontWeight:600,fontSize:15,marginBottom:3,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>
+                  {rem.label}
+                </div>
+                <div style={{display:"flex",gap:12,flexWrap:"wrap",alignItems:"center"}}>
+                  <span style={{color:"#f97316",fontSize:13}}>⏰ {fmt12(rem.timeStr)}</span>
+                  <span style={{color:"#78350f",fontSize:12}}>⌛ {countdown(rem.fireAt - now)}</span>
+                  <span style={{color:"#a16207",fontSize:11,background:"#1c110344",borderRadius:6,padding:"2px 7px"}}>🔊 Voice</span>
+                </div>
+              </div>
+              <button onClick={()=>del(rem.id)} style={{
+                background:"transparent",border:"1px solid #78350f44",
+                color:"#92400e",borderRadius:10,padding:"6px 10px",
+                cursor:"pointer",fontSize:15,transition:"all 0.2s",flexShrink:0
+              }}
+                onMouseOver={e=>{e.currentTarget.style.background="#ef444422";e.currentTarget.style.color="#f87171"}}
+                onMouseOut={e=>{e.currentTarget.style.background="transparent";e.currentTarget.style.color="#92400e"}}
+              >✕</button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Done */}
+      {done.length > 0 && (
+        <div style={{width:"100%",maxWidth:500}}>
+          <div style={{color:"#374151",fontSize:11,letterSpacing:2,textTransform:"uppercase",marginBottom:8}}>
+            ✅ Ho Gaye ({done.length})
+          </div>
+          {done.map(rem=>(
+            <div key={rem.id} style={{
+              background:"#0a0a0a",border:"1px solid #1f2937",
+              borderRadius:12,padding:"10px 14px",marginBottom:7,
+              display:"flex",alignItems:"center",gap:10,opacity:0.5
+            }}>
+              <span style={{fontSize:16}}>✅</span>
+              <div style={{flex:1}}>
+                <div style={{color:"#6b7280",fontSize:13,textDecoration:"line-through"}}>{rem.label}</div>
+                <div style={{color:"#374151",fontSize:11}}>{fmt12(rem.timeStr)}</div>
+              </div>
+              <button onClick={()=>del(rem.id)} style={{background:"transparent",border:"none",color:"#374151",cursor:"pointer"}}>✕</button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {reminders.length === 0 && (
+        <div style={{textAlign:"center",color:"#3a1f0855",marginTop:8,fontSize:14}}>
+          Koi reminder nahi abhi.<br/>Upar type karein aur set karein! 👆
+        </div>
+      )}
+    </div>
+  );
+}
